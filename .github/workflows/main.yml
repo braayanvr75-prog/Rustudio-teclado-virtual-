@@ -1,0 +1,59 @@
+name: APK desde release base
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Descargar y extraer el zip de la release "base"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download base --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir dl
+          unzip -q "$(ls dl/*.zip | head -n 1)" -d extracted
+          script=$(find extracted -path '*/tools/android/build-apk.sh' | head -n 1)
+          test -n "$script" || { echo "El zip no contiene tools/android/build-apk.sh"; exit 1; }
+          mv "${script%/tools/android/build-apk.sh}" app
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK y NDK
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      # La misma firma entre builds permite actualizar sin desinstalar.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Compilar APK
+        working-directory: app
+        run: bash tools/android/build-apk.sh --arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustudio-arm64
+          path: app/target/android/*.apk
